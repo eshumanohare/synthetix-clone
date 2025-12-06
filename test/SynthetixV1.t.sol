@@ -162,4 +162,99 @@ contract SynthetixV1Test is Test {
         assertEq(rewardAlice, expectedRewardForAlice);
         assertEq(rewardBob, expectedRewardForBob);
     }
+
+    function test_RewardRateUpdateCase() public {
+        uint stakeAmount = 1000e18;
+        uint initialRate = 100;
+        uint newRate = 200;
+        
+        // Setup: Mint tokens to Alice and Bob
+        stakingToken.mint(alice, stakeAmount);
+        stakingToken.mint(bob, stakeAmount);
+        
+        vm.prank(alice);
+        stakingToken.approve(address(synthetixV1), stakeAmount);
+        vm.prank(bob);
+        stakingToken.approve(address(synthetixV1), stakeAmount);
+        
+        // Phase 1: Alice stakes with initial rate (100)
+        vm.prank(alice);
+        synthetixV1.stake(stakeAmount);
+        
+        // Phase 1: 1 day passes with initial rate (100)
+        // Alice's rewards: stakeAmount * initialRate * 1 day / totalSupply = 100 * 1 day
+        vm.warp(block.timestamp + 1 days);
+        
+        // Phase 2: Owner updates reward rate from 100 to 200
+        // This should update rewardPerTokenCurrent before changing the rate
+        vm.prank(owner);
+        synthetixV1.updateRewardRate(newRate);
+        
+        // Verify rate was updated
+        assertEq(synthetixV1.rewardRate(), newRate, "Reward rate should be updated to 200");
+        
+        // Phase 2: 1 day passes with new rate (200), Alice still the only staker
+        // Alice's rewards: stakeAmount * newRate * 1 day / totalSupply = 200 * 1 day
+        vm.warp(block.timestamp + 1 days);
+        
+        // Phase 3: Bob stakes (totalSupply becomes 2000e18)
+        vm.prank(bob);
+        synthetixV1.stake(stakeAmount);
+        
+        // Phase 3: 1 day passes with new rate (200), both Alice and Bob staked
+        // Alice's rewards: stakeAmount * newRate * 1 day / totalSupply = 100 * 1 day
+        // Bob's rewards: stakeAmount * newRate * 1 day / totalSupply = 100 * 1 day
+        vm.warp(block.timestamp + 1 days);
+        
+        // Phase 4: Test unstaking after rate change - Bob unstakes
+        // This should update Bob's rewards before unstaking
+        vm.prank(bob);
+        synthetixV1.unstake(stakeAmount);
+        
+        // Phase 4: 1 day passes with new rate (200), only Alice staked now
+        // Alice's rewards: stakeAmount * newRate * 1 day / totalSupply = 200 * 1 day
+        vm.warp(block.timestamp + 1 days);
+        
+        // Calculate expected rewards using the formula for each phase
+        // Phase 1: 1000e18 * 100 * 1 day / 1000e18 = 100 * 1 day
+        // Phase 2: 1000e18 * 200 * 1 day / 1000e18 = 200 * 1 day
+        // Phase 3: 1000e18 * 200 * 1 day / 2000e18 = 100 * 1 day
+        // Phase 4: 1000e18 * 200 * 1 day / 1000e18 = 200 * 1 day
+        uint256 totalExpectedRewardsAlice = (stakeAmount * initialRate * 1 days) / stakeAmount 
+                                          + (stakeAmount * newRate * 1 days) / stakeAmount 
+                                          + (stakeAmount * newRate * 1 days) / (2 * stakeAmount)
+                                          + (stakeAmount * newRate * 1 days) / stakeAmount;
+        uint256 totalExpectedRewardsBob = (stakeAmount * newRate * 1 days) / (2 * stakeAmount);
+        
+        // Verify only owner can update reward rate
+        vm.prank(alice);
+        vm.expectRevert("OWNER ONLY");
+        synthetixV1.updateRewardRate(300);
+        
+        // Verify rate is still 200
+        assertEq(synthetixV1.rewardRate(), newRate, "Reward rate should still be 200");
+        
+        // Test multiple rate changes - owner changes rate again
+        vm.prank(owner);
+        synthetixV1.updateRewardRate(300);
+        assertEq(synthetixV1.rewardRate(), 300, "Reward rate should be updated to 300");
+        
+        // Phase 5: 1 day passes with rate 300, only Alice staked
+        vm.warp(block.timestamp + 1 days);
+        totalExpectedRewardsAlice += (stakeAmount * 300 * 1 days) / stakeAmount;
+        
+        // Mint reward tokens to contract
+        rewardToken.mint(address(synthetixV1), (totalExpectedRewardsAlice + totalExpectedRewardsBob) * 2);
+        
+        // Claim rewards and verify
+        vm.prank(alice);
+        uint256 aliceRewards = synthetixV1.claimRewards();
+        vm.prank(bob);
+        uint256 bobRewards = synthetixV1.claimRewards();
+        
+        // Verify Alice received correct rewards across all phases
+        assertEq(aliceRewards, totalExpectedRewardsAlice, "Alice should receive rewards from all phases including multiple rate changes");
+        // Verify Bob received correct rewards (only phase 3)
+        assertEq(bobRewards, totalExpectedRewardsBob, "Bob should receive rewards only from phase 3");
+    }
 }

@@ -23,6 +23,7 @@ contract SynthetixV1 {
     event Unstaked(address indexed from, uint amount);
     event RewardsClaimed(address indexed from, uint amount);
     event RewardPerTokenUpdated(uint from, uint to);
+    event RewardRateUpdated(uint from, uint to);
 
     // modifiers
     modifier onlyOwner() {
@@ -60,7 +61,14 @@ contract SynthetixV1 {
     }
 
     // write functions
-    function stake(uint amount) public updateReward() {
+    function updateRewardRate(uint _rewardRate) external onlyOwner {
+        rewardPerTokenCurrent = calculateRewardPerToken();
+        lastUpdateTimestamp = block.timestamp;
+        emit RewardRateUpdated(rewardRate, _rewardRate);
+        rewardRate = _rewardRate;
+    }
+
+    function stake(uint amount) external updateReward() {
         require(amount > 0, "AMOUNT > 0");
         totalSupply += amount;
         userBalance[msg.sender] += amount;
@@ -88,5 +96,11 @@ contract SynthetixV1 {
         emit RewardsClaimed(msg.sender, rewards);
         return rewards;
     }
+
+    // exit from the position and claiming rewards in single transaction
+    function unstakeAndClaim(uint amount) external returns (uint rewards) {
+        unstake(amount);
+        rewards = claimRewards();
+    } 
 
 }
