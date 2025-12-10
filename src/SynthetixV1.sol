@@ -14,6 +14,8 @@ contract SynthetixV1 {
     uint totalSupply;
     uint public rewardRate;
     uint public rewardPerTokenCurrent;
+    uint public rewardReserveDuration = 7 days; // making sure that the contract has enough rewards to cover for the next 7 days without any reward addition
+    uint public periodFinish; // rewards will not be distributed after the period has finished
     mapping(address => uint) public rewardPerTokenAtLastOperationFor; // stores the rewardPerToken at the last operation of a user
     mapping(address => uint) public rewardsUser;
     mapping(address => uint) public userBalance;
@@ -24,6 +26,7 @@ contract SynthetixV1 {
     event RewardsClaimed(address indexed from, uint amount);
     event RewardPerTokenUpdated(uint from, uint to);
     event RewardRateUpdated(uint from, uint to);
+    event RewardDurationUpdated(uint newDeadline);
 
     // modifiers
     modifier onlyOwner() {
@@ -37,9 +40,14 @@ contract SynthetixV1 {
     }
 
     // helper functions
+
+    function lastTimeRewardApplicable() internal view returns (uint) {
+        return block.timestamp < periodFinish? block.timestamp: periodFinish;
+    }
+
     function _updateReward() internal {
         rewardPerTokenCurrent = calculateRewardPerToken();
-        lastUpdateTimestamp = block.timestamp;
+        lastUpdateTimestamp = lastTimeRewardApplicable();
         if (rewardPerTokenCurrent >= rewardPerTokenAtLastOperationFor[msg.sender]) {
             rewardsUser[msg.sender] += (userBalance[msg.sender] * (rewardPerTokenCurrent - rewardPerTokenAtLastOperationFor[msg.sender])) / 1e18;
         }
@@ -50,7 +58,7 @@ contract SynthetixV1 {
         if (totalSupply == 0) {
             return rewardPerTokenCurrent; // when no one has staked then rewardsPerTokenCurrent will remain 0, but if everyone unstaked then rewardsPerTokenCurrent will be the last rewardsPerTokenCurrent so that people can still claim rewards
         }
-        return rewardPerTokenCurrent + ((rewardRate * (block.timestamp - lastUpdateTimestamp) * 1e18) / totalSupply);
+        return rewardPerTokenCurrent + ((rewardRate * (lastTimeRewardApplicable() - lastUpdateTimestamp) * 1e18) / totalSupply);
     }
 
     constructor(address _owner, address _stakingToken, address _rewardToken, uint _rewardRate) {
@@ -58,6 +66,7 @@ contract SynthetixV1 {
         stakingToken = IERC20(_stakingToken);
         rewardToken = IERC20(_rewardToken);
         rewardRate = _rewardRate;
+        periodFinish = block.timestamp + rewardReserveDuration;
     }
 
     // write functions
@@ -95,6 +104,36 @@ contract SynthetixV1 {
         require(success, "TRANSFER FAILED");
         emit RewardsClaimed(msg.sender, rewards);
         return rewards;
+    }
+
+    function updateRewardDuration() external onlyOwner returns (bool, uint){
+        // the owner can update the reward duration anytime
+        // but we want to make sure that there are enough rewards in the contract to distribute till the next period finish
+        if (block.timestamp < periodFinish) {
+            uint remainingDuration = periodFinish - block.timestamp;
+            uint rewardRemaining = (rewardRate * remainingDuration); // to be distributed before the period finishes
+            uint rewardAfterPeriodFinish = (rewardRate * (periodFinish + rewardReserveDuration)); // to be distributed after the period finishes
+            uint totalRewards = rewardRemaining + rewardAfterPeriodFinish;
+            uint currentRewardBalance = rewardToken.balanceOf(address(this));
+            if (totalRewards > currentRewardBalance) {
+                return (false, totalRewards - currentRewardBalance);
+            } else {
+                periodFinish += rewardReserveDuration;
+                emit RewardDurationUpdated(periodFinish);
+                return (true, 0);
+            }
+        } else {
+            rewardPerTokenCurrent = calculateRewardPerToken();
+            uint rewardRequired = (rewardRate * (block.timestamp + rewardReserveDuration)); // to be distributed after the period finishes
+            uint currentRewardBalance = rewardToken.balanceOf(address(this));
+            if (rewardRequired > currentRewardBalance) {
+                return (false, rewardRequired - currentRewardBalance);
+            } else {
+                periodFinish += rewardReserveDuration;
+                emit RewardDurationUpdated(periodFinish);
+                return (true, 0);
+            }
+        }
     }
 
     // exit from the position and claiming rewards in single transaction
