@@ -257,4 +257,174 @@ contract SynthetixV1Test is Test {
         // Verify Bob received correct rewards (only phase 3)
         assertEq(bobRewards, totalExpectedRewardsBob, "Bob should receive rewards only from phase 3");
     }
+
+    function test_UpdateRewardDuration_Success_BeforePeriodFinish() public {
+        // Get initial periodFinish from contract (set in constructor to block.timestamp + 7 days)
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        
+        // Advance time by 2 days (still before periodFinish)
+        vm.warp(block.timestamp + 2 days);
+        
+        // Calculate required rewards:
+        // remainingDuration = periodFinish - block.timestamp = (initialPeriodFinish) - (block.timestamp + 2 days) = 5 days
+        // rewardRemaining = rewardRate * remainingDuration = 100 * 5 days
+        // rewardAfterPeriodFinish = rewardRate * (periodFinish + rewardReserveDuration) = 100 * (initialPeriodFinish + 7 days)
+        // totalRewards = rewardRemaining + rewardAfterPeriodFinish
+        uint remainingDuration = initialPeriodFinish - block.timestamp;
+        uint rewardRemaining = rewardRate * remainingDuration;
+        uint rewardAfterPeriodFinish = rewardRate * (initialPeriodFinish + 7 days);
+        uint totalRewards = rewardRemaining + rewardAfterPeriodFinish;
+        
+        // Mint enough reward tokens to contract
+        rewardToken.mint(address(synthetixV1), totalRewards);
+        
+        // Owner updates reward duration
+        vm.prank(owner);
+        (bool success, uint amountNeeded) = synthetixV1.updateRewardDuration();
+        
+        // Verify success
+        assertTrue(success, "Update should succeed with sufficient rewards");
+        assertEq(amountNeeded, 0, "No additional amount needed");
+        
+        // Verify periodFinish was extended by 7 days
+        assertEq(synthetixV1.periodFinish(), initialPeriodFinish + 7 days, "Period finish should be extended by 7 days");
+    }
+
+    function test_UpdateRewardDuration_Failure_InsufficientRewards_BeforePeriodFinish() public {
+        // Get initial periodFinish from contract
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        
+        // Advance time by 2 days
+        vm.warp(block.timestamp + 2 days);
+        
+        // Calculate required rewards
+        uint remainingDuration = initialPeriodFinish - block.timestamp;
+        uint rewardRemaining = rewardRate * remainingDuration;
+        uint rewardAfterPeriodFinish = rewardRate * (initialPeriodFinish + 7 days);
+        uint totalRewards = rewardRemaining + rewardAfterPeriodFinish;
+        
+        // Mint insufficient reward tokens (only half of what's needed)
+        rewardToken.mint(address(synthetixV1), totalRewards / 2);
+        
+        // Owner tries to update reward duration
+        vm.prank(owner);
+        (bool success, uint amountNeeded) = synthetixV1.updateRewardDuration();
+        
+        // Verify failure
+        assertFalse(success, "Update should fail with insufficient rewards");
+        assertEq(amountNeeded, totalRewards - (totalRewards / 2), "Should return the amount needed");
+        
+        // Verify periodFinish was NOT extended
+        assertEq(synthetixV1.periodFinish(), initialPeriodFinish, "Period finish should not be extended");
+    }
+
+    function test_UpdateRewardDuration_Success_AfterPeriodFinish() public {
+        // Get initial periodFinish from contract (set in constructor to block.timestamp + 7 days)
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        
+        // Advance time past periodFinish (8 days)
+        vm.warp(block.timestamp + 8 days);
+        
+        // Calculate required rewards:
+        // rewardRequired = rewardRate * (block.timestamp + rewardReserveDuration)
+        // = rewardRate * (block.timestamp + 7 days)
+        uint currentTimestamp = block.timestamp;
+        uint rewardRequired = rewardRate * (currentTimestamp + 7 days);
+        
+        // Mint enough reward tokens to contract
+        rewardToken.mint(address(synthetixV1), rewardRequired);
+        
+        // Owner updates reward duration
+        vm.prank(owner);
+        (bool success, uint amountNeeded) = synthetixV1.updateRewardDuration();
+        
+        // Verify success
+        assertTrue(success, "Update should succeed with sufficient rewards");
+        assertEq(amountNeeded, 0, "No additional amount needed");
+        
+        // Verify periodFinish was extended by 7 days from the previous periodFinish
+        // The implementation does: periodFinish += rewardReserveDuration
+        assertEq(synthetixV1.periodFinish(), initialPeriodFinish + 7 days, "Period finish should be extended by 7 days from previous periodFinish");
+    }
+
+    function test_UpdateRewardDuration_Failure_InsufficientRewards_AfterPeriodFinish() public {
+        // Get initial periodFinish from contract
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        
+        // Advance time past periodFinish (8 days)
+        vm.warp(block.timestamp + 8 days);
+        
+        // Calculate required rewards
+        uint currentTimestamp = block.timestamp;
+        uint rewardRequired = rewardRate * (currentTimestamp + 7 days);
+        
+        // Mint insufficient reward tokens (only half of what's needed)
+        rewardToken.mint(address(synthetixV1), rewardRequired / 2);
+        
+        // Owner tries to update reward duration
+        vm.prank(owner);
+        (bool success, uint amountNeeded) = synthetixV1.updateRewardDuration();
+        
+        // Verify failure
+        assertFalse(success, "Update should fail with insufficient rewards");
+        assertEq(amountNeeded, rewardRequired - (rewardRequired / 2), "Should return the amount needed");
+        
+        // Verify periodFinish was NOT extended
+        assertEq(synthetixV1.periodFinish(), initialPeriodFinish, "Period finish should not be extended");
+    }
+
+    function test_UpdateRewardDuration_OnlyOwner() public {
+        // Try to call as non-owner (Alice)
+        vm.prank(alice);
+        vm.expectRevert("OWNER ONLY");
+        synthetixV1.updateRewardDuration();
+        
+        // Verify owner can call it (with enough rewards)
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        vm.warp(block.timestamp + 2 days);
+        uint remainingDuration = initialPeriodFinish - block.timestamp;
+        uint rewardRemaining = rewardRate * remainingDuration;
+        uint rewardAfterPeriodFinish = rewardRate * (initialPeriodFinish + 7 days);
+        uint totalRewards = rewardRemaining + rewardAfterPeriodFinish;
+        rewardToken.mint(address(synthetixV1), totalRewards);
+        
+        vm.prank(owner);
+        (bool success,) = synthetixV1.updateRewardDuration();
+        assertTrue(success, "Owner should be able to update reward duration");
+    }
+
+    function test_UpdateRewardDuration_MultipleUpdates() public {
+        // Get initial periodFinish from contract
+        uint initialPeriodFinish = synthetixV1.periodFinish();
+        
+        // First update: before periodFinish
+        vm.warp(block.timestamp + 2 days);
+        uint remainingDuration = initialPeriodFinish - block.timestamp;
+        uint rewardRemaining = rewardRate * remainingDuration;
+        uint rewardAfterPeriodFinish = rewardRate * (initialPeriodFinish + 7 days);
+        uint totalRewards1 = rewardRemaining + rewardAfterPeriodFinish;
+        rewardToken.mint(address(synthetixV1), totalRewards1);
+        
+        vm.prank(owner);
+        (bool success1,) = synthetixV1.updateRewardDuration();
+        assertTrue(success1, "First update should succeed");
+        
+        uint firstUpdatePeriodFinish = synthetixV1.periodFinish();
+        assertEq(firstUpdatePeriodFinish, initialPeriodFinish + 7 days, "First update should extend by 7 days");
+        
+        // Second update: still before new periodFinish
+        vm.warp(block.timestamp + 1 days);
+        remainingDuration = firstUpdatePeriodFinish - block.timestamp;
+        rewardRemaining = rewardRate * remainingDuration;
+        rewardAfterPeriodFinish = rewardRate * (firstUpdatePeriodFinish + 7 days);
+        uint totalRewards2 = rewardRemaining + rewardAfterPeriodFinish;
+        rewardToken.mint(address(synthetixV1), totalRewards2);
+        
+        vm.prank(owner);
+        (bool success2,) = synthetixV1.updateRewardDuration();
+        assertTrue(success2, "Second update should succeed");
+        
+        uint secondUpdatePeriodFinish = synthetixV1.periodFinish();
+        assertEq(secondUpdatePeriodFinish, firstUpdatePeriodFinish + 7 days, "Second update should extend by another 7 days");
+    }
 }
